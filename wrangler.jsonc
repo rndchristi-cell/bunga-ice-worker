@@ -8,6 +8,19 @@
       "id": "975f7af558fe429987c6c869689b3d7b"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "BUNGA_ICE_DB",
+      "database_name": "bunga-ice-db",
+      "database_id": "a8399fc1-46ad-42de-99ec-4ba99ec6f90d"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUNGA_ICE_ASSETS",
+      "bucket_name": "bunga-ice-assets"
+    }
+  ],
   "vars": {
     "TELEGRAM_ADMIN_CHAT_ID": "8827698186"
   }
