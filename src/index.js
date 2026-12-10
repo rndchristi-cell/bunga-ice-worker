@@ -132,6 +132,85 @@ async function handleAdminApi(request, env, corsHeaders, url) {
   if (!env.BUNGA_ICE_DB) return jsonResponse({ success: false, error: "D1 belum terpasang" }, 503, corsHeaders);
   
   
+if (url.pathname === "/api/admin/products" && request.method === "POST") {
+  const body = await request.json();
+
+  const name = String(body.name || "").trim();
+  const description = String(body.description || "").trim();
+  const basePrice = Number(body.base_price);
+  const categoryId = body.category_id ? String(body.category_id) : null;
+
+  if (!name || !Number.isFinite(basePrice) || basePrice < 0) {
+    return jsonResponse({
+      success: false,
+      error: "Nama produk dan harga yang valid wajib diisi"
+    }, 400, corsHeaders);
+  }
+
+  if (categoryId) {
+    const category = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id FROM categories WHERE id = ?
+    `).bind(categoryId).first();
+
+    if (!category) {
+      return jsonResponse({
+        success: false,
+        error: "Kategori tidak ditemukan"
+      }, 400, corsHeaders);
+    }
+  }
+
+  const slug = name
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+  const duplicate = await env.BUNGA_ICE_DB.prepare(`
+    SELECT id FROM products
+    WHERE slug = ?
+  `).bind(slug).first();
+
+  if (duplicate) {
+    return jsonResponse({
+      success: false,
+      error: "Nama produk tersebut sudah digunakan"
+    }, 409, corsHeaders);
+  }
+
+  const next = await env.BUNGA_ICE_DB.prepare(`
+    SELECT MAX(CAST(SUBSTR(id, 2) AS INTEGER)) AS last_id
+    FROM products
+    WHERE id GLOB 'P[0-9]*'
+  `).first();
+
+  const id = `P${String(Number(next?.last_id || 0) + 1).padStart(3, "0")}`;
+
+  await env.BUNGA_ICE_DB.prepare(`
+    INSERT INTO products (
+      id, category_id, name, slug, description,
+      base_price, is_active, is_available, sort_order
+    )
+    VALUES (
+      ?, ?, ?, ?, ?, ?, 1, 1,
+      COALESCE((SELECT MAX(sort_order) + 1 FROM products), 0)
+    )
+  `).bind(
+    id,
+    categoryId,
+    name,
+    slug,
+    description,
+    Math.round(basePrice)
+  ).run();
+
+  return jsonResponse({
+    success: true,
+    product: { id, name, slug }
+  }, 201, corsHeaders);
+}
+
   if (url.pathname === "/api/admin/products" && request.method === "PUT") {
   const body = await request.json();
 
