@@ -367,7 +367,7 @@ if (
   }, 200, corsHeaders);
 }
   const orderDetailMatch = url.pathname.match(
-  /^\/api\/admin\/orders\/([^/]+)$/
+  /^\/api\/admin\/orders\/(?!summary$)([^/]+)$/
 );
 
 if (orderDetailMatch && request.method === "GET") {
