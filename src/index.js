@@ -352,6 +352,41 @@ if (url.pathname === "/api/admin/products" && request.method === "GET") {
     orders: result.results || []
   }, 200, corsHeaders);
 }
+  const orderDetailMatch = url.pathname.match(
+  /^\/api\/admin\/orders\/([^/]+)$/
+);
+
+if (orderDetailMatch && request.method === "GET") {
+  const orderId = orderDetailMatch[1];
+
+  const order = await env.BUNGA_ICE_DB
+    .prepare("SELECT * FROM orders WHERE id = ?")
+    .bind(orderId)
+    .first();
+
+  if (!order) {
+    return jsonResponse({
+      success: false,
+      error: "Order tidak ditemukan"
+    }, 404, corsHeaders);
+  }
+
+  const items = await env.BUNGA_ICE_DB
+    .prepare(`
+      SELECT id, order_id, product_id, product_name_snapshot,
+             unit_price_snapshot, quantity, variants_json, subtotal
+      FROM order_items
+      WHERE order_id = ?
+      ORDER BY rowid
+    `)
+    .bind(orderId)
+    .all();
+
+  return jsonResponse({
+    order,
+    items: items.results || []
+  }, 200, corsHeaders);
+}
   const orderStatusMatch = url.pathname.match(/^\/api\/admin\/orders\/([^/]+)\/status$/);
   if (orderStatusMatch && request.method === "PUT") {
     const body = await request.json();
