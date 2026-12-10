@@ -390,30 +390,87 @@ async function forwardTelegramMessage(env, toChatId, fromChatId, messageId) {
   });
 }
 
+
 async function handleAdminDashboard(request, env) {
   const auth = request.headers.get("Authorization");
-  const valid = auth && checkAuth(auth, env.ADMIN_PASSWORD);
+const valid = auth && checkAuth(auth, env.ADMIN_PASSWORD);
 
-  if (!valid) {
-    return new Response("Auth required", {
+if (!valid) {
+    return new Response("Unauthorized", {
       status: 401,
-      headers: { "WWW-Authenticate": 'Basic realm="Bunga Ice Admin"' },
+      headers: {
+        "WWW-Authenticate": 'Basic realm="Bunga Ice Admin"',
+      },
     });
   }
 
-  const list = await env.BUNGA_ICE_ORDERS.list({ prefix: "order:" });
-  const orders = [];
-  for (const key of list.keys) {
-    const raw = await env.BUNGA_ICE_ORDERS.get(key.name);
-    if (raw) orders.push(JSON.parse(raw));
+  if (!env.BUNGA_ICE_DB) {
+    return new Response("Database belum dikonfigurasi.", {
+      status: 503,
+    });
   }
 
-  orders.sort((a, b) => new Date(b.order.createdAt) - new Date(a.order.createdAt));
+  try {
+    const result = await env.BUNGA_ICE_DB.prepare(`
+      SELECT
+        o.id,
+        o.order_code,
+        o.customer_name,
+        o.customer_phone,
+        o.pickup_day,
+        o.pickup_time,
+        o.note,
+        o.status,
+        o.total,
+        o.created_at,
+        oi.product_name_snapshot,
+        oi.quantity
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      ORDER BY o.created_at DESC
+      LIMIT 500
+    `).all();
 
-  return new Response(renderDashboardHtml(orders), {
-    headers: { "Content-Type": "text/html; charset=UTF-8" },
-  });
+    const grouped = new Map();
+
+    for (const row of result.results || []) {
+      if (!grouped.has(row.id)) {
+        grouped.set(row.id, {
+          orderCode: row.order_code,
+          namaPemesan: row.customer_name || "-",
+          noHp: row.customer_phone || "",
+          ambil: row.pickup_day || "",
+          jamAmbil: row.pickup_time || "",
+          catatan: row.note || "",
+          status: row.status || "menunggu_bukti",
+          total: Number(row.total || 0),
+          createdAt: row.created_at,
+          items: [],
+        });
+      }
+
+      if (row.product_name_snapshot) {
+        grouped.get(row.id).items.push({
+          namaProduk: row.product_name_snapshot,
+          qty: Number(row.quantity || 0),
+        });
+      }
+    }
+
+    const orders = Array.from(grouped.values());
+
+    return new Response(renderDashboardHtml(orders), {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+      },
+    });
+  } catch (error) {
+    return new Response("Gagal memuat dashboard: " + error.message, {
+      status: 500,
+    });
+  }
 }
+
 
 function checkAuth(authHeader, password) {
   const encoded = authHeader.replace("Basic ", "");
@@ -422,21 +479,44 @@ function checkAuth(authHeader, password) {
   return pass === password;
 }
 
+
 function renderDashboardHtml(orders) {
-  const rows = orders.map(({ order, status }) => {
-    const items = order.items.map((i) => `${i.qty}x ${i.namaProduk}`).join(", ");
-    const waktu = new Date(order.createdAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" });
+  const escapeHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    })[char]);
+
+  const rows = orders.map((order) => {
+    const items = (order.items || [])
+      .map((i) => `${Number(i.qty || 0)}x ${escapeHtml(i.namaProduk)}`)
+      .join(", ");
+
+    const waktu = order.createdAt
+      ? new Date(order.createdAt).toLocaleString("id-ID", {
+          timeZone: "Asia/Jakarta",
+        })
+      : "-";
+
+    const ambil = [
+      order.ambil,
+      order.jamAmbil,
+    ].filter(Boolean).map(escapeHtml).join(" - ") || "-";
+
     return `<tr>
-      <td>${order.orderCode}</td>
-      <td>${order.namaPemesan || "-"}</td>
-      <td>${items}</td>
-      <td>Rp${Number(order.total).toLocaleString("id-ID")}</td>
-      <td>${status}</td>
-      <td>${waktu}</td>
+      <td>${escapeHtml(order.orderCode)}</td>
+      <td>${escapeHtml(order.namaPemesan || "-")}</td>
+      <td>${escapeHtml(order.noHp || "-")}</td>
+      <td>${items || "-"}</td>
+      <td>${ambil}</td>
+      <td>Rp${Number(order.total || 0).toLocaleString("id-ID")}</td>
+      <td>${escapeHtml(order.status || "-")}</td>
+      <td>${escapeHtml(waktu)}</td>
     </tr>`;
   }).join("");
-  
-  
 
   return `<!DOCTYPE html>
 <html>
@@ -448,9 +528,9 @@ function renderDashboardHtml(orders) {
   body { font-family: system-ui, sans-serif; background:#111; color:#eee; padding:1rem; margin:0; }
   h1 { font-size:1.3rem; }
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  table { width:100%; min-width:600px; border-collapse: collapse; font-size:0.8rem; }
+  table { width:100%; min-width:850px; border-collapse: collapse; font-size:0.8rem; }
   th, td { border:1px solid #333; padding:6px 8px; text-align:left; white-space: nowrap; }
-  td:nth-child(3) { white-space: normal; min-width:150px; }
+  td:nth-child(4) { white-space: normal; min-width:150px; }
   th { background:#222; position: sticky; top:0; }
   tr:nth-child(even) { background:#1a1a1a; }
 </style>
@@ -461,7 +541,16 @@ function renderDashboardHtml(orders) {
 <div class="table-wrap">
 <table>
 <thead>
-<tr><th>Kode</th><th>Nama</th><th>Produk</th><th>Total</th><th>Status</th><th>Waktu</th></tr>
+<tr>
+  <th>Kode</th>
+  <th>Nama</th>
+  <th>No. HP</th>
+  <th>Produk</th>
+  <th>Jadwal Ambil</th>
+  <th>Total</th>
+  <th>Status</th>
+  <th>Waktu</th>
+</tr>
 </thead>
 <tbody>${rows}</tbody>
 </table>
@@ -469,6 +558,7 @@ function renderDashboardHtml(orders) {
 </body>
 </html>`;
 }
+
 function formatStruk(order) {
   const itemsText = order.items
     .map((item) => {
