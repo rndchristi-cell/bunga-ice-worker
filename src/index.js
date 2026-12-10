@@ -13,6 +13,21 @@ export default {
 }
 
 const url = new URL(request.url);
+    if (
+  url.pathname === "/qris-setup" &&
+  ["GET", "POST"].includes(request.method)
+) {
+  if (!adminAuthorized(request, env)) {
+    return new Response("Unauthorized", {
+      status: 401,
+      headers: {
+        "WWW-Authenticate": 'Basic realm="Bunga Ice QRIS Setup"',
+      },
+    });
+  }
+
+  return handleQrisSetup(request, env);
+}
 if (request.method === "GET" && url.pathname === "/admin") {
   return handleAdminDashboard(request, env);
 }
@@ -39,6 +54,9 @@ if (request.method !== "POST") {
     } catch (err) {
       return new Response("Invalid JSON", { status: 400, headers: corsHeaders });
     }
+    if (url.pathname === "/api/payment/create" && request.method === "POST") {
+  return handleCreatePayment(body, env, corsHeaders);
+}
 
     if (body.message) {
       await handleTelegramUpdate(body, env);
@@ -130,16 +148,263 @@ function adminAuthorized(request, env) {
 async function handleAdminApi(request, env, corsHeaders, url) {
   if (!adminAuthorized(request, env)) return jsonResponse({ success: false, error: "Auth required" }, 401, { ...corsHeaders, "WWW-Authenticate": 'Basic realm="Bunga Ice Admin"' });
   if (!env.BUNGA_ICE_DB) return jsonResponse({ success: false, error: "D1 belum terpasang" }, 503, corsHeaders);
-  if (url.pathname === "/api/admin/products" && request.method === "GET") {
-    const data = await env.BUNGA_ICE_DB.prepare(`SELECT id, name, description, base_price, is_active, is_available, sort_order FROM products ORDER BY sort_order, name`).all();
-    return jsonResponse({ products: data.results || [] }, 200, corsHeaders);
+  
+  
+if (url.pathname === "/api/admin/products" && request.method === "POST") {
+  const body = await request.json();
+
+  const name = String(body.name || "").trim();
+  const description = String(body.description || "").trim();
+  const basePrice = Number(body.base_price);
+  const categoryId = body.category_id ? String(body.category_id) : null;
+
+  if (!name || !Number.isFinite(basePrice) || basePrice < 0) {
+    return jsonResponse({
+      success: false,
+      error: "Nama produk dan harga yang valid wajib diisi"
+    }, 400, corsHeaders);
   }
+
+  if (categoryId) {
+    const category = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id FROM categories WHERE id = ?
+    `).bind(categoryId).first();
+
+    if (!category) {
+      return jsonResponse({
+        success: false,
+        error: "Kategori tidak ditemukan"
+      }, 400, corsHeaders);
+    }
+  }
+
+  const slug = name
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+  const duplicate = await env.BUNGA_ICE_DB.prepare(`
+    SELECT id FROM products
+    WHERE slug = ?
+  `).bind(slug).first();
+
+  if (duplicate) {
+    return jsonResponse({
+      success: false,
+      error: "Nama produk tersebut sudah digunakan"
+    }, 409, corsHeaders);
+  }
+
+  const next = await env.BUNGA_ICE_DB.prepare(`
+    SELECT MAX(CAST(SUBSTR(id, 2) AS INTEGER)) AS last_id
+    FROM products
+    WHERE id GLOB 'P[0-9]*'
+  `).first();
+
+  const id = `P${String(Number(next?.last_id || 0) + 1).padStart(3, "0")}`;
+
+  await env.BUNGA_ICE_DB.prepare(`
+    INSERT INTO products (
+      id, category_id, name, slug, description,
+      base_price, is_active, is_available, sort_order
+    )
+    VALUES (
+      ?, ?, ?, ?, ?, ?, 1, 1,
+      COALESCE((SELECT MAX(sort_order) + 1 FROM products), 0)
+    )
+  `).bind(
+    id,
+    categoryId,
+    name,
+    slug,
+    description,
+    Math.round(basePrice)
+  ).run();
+
+  return jsonResponse({
+    success: true,
+    product: { id, name, slug }
+  }, 201, corsHeaders);
+}
+
   if (url.pathname === "/api/admin/products" && request.method === "PUT") {
-    const body = await request.json();
-    if (!body.id || !body.name || !Number.isFinite(Number(body.base_price))) return jsonResponse({ success: false, error: "id, name, dan base_price wajib diisi" }, 400, corsHeaders);
-    await env.BUNGA_ICE_DB.prepare(`UPDATE products SET name = ?, description = ?, base_price = ?, is_active = ?, is_available = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?`).bind(String(body.name).trim(), String(body.description || "").trim(), Math.max(0, Math.round(Number(body.base_price))), body.is_active === false ? 0 : 1, body.is_available === false ? 0 : 1, Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0, String(body.id)).run();
-    return jsonResponse({ success: true }, 200, corsHeaders);
+  const body = await request.json();
+
+  if (!body.id || !body.name || !Number.isFinite(Number(body.base_price))) {
+    return jsonResponse({
+      success: false,
+      error: "id, name, dan base_price wajib diisi"
+    }, 400, corsHeaders);
   }
+
+  const categoryId = body.category_id
+    ? String(body.category_id)
+    : null;
+
+  if (categoryId) {
+    const category = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id FROM categories WHERE id = ?
+    `).bind(categoryId).first();
+
+    if (!category) {
+      return jsonResponse({
+        success: false,
+        error: "Kategori tidak ditemukan"
+      }, 400, corsHeaders);
+    }
+  }
+
+  await env.BUNGA_ICE_DB.prepare(`
+    UPDATE products
+    SET
+      name = ?,
+      description = ?,
+      base_price = ?,
+      is_active = ?,
+      is_available = ?,
+      sort_order = ?,
+      category_id = ?,
+      updated_at = datetime('now')
+    WHERE id = ?
+  `).bind(
+    String(body.name).trim(),
+    String(body.description || "").trim(),
+    Math.max(0, Math.round(Number(body.base_price))),
+    body.is_active === false ? 0 : 1,
+    body.is_available === false ? 0 : 1,
+    Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0,
+    categoryId,
+    String(body.id)
+  ).run();
+
+  return jsonResponse({ success: true }, 200, corsHeaders);
+}
+if (url.pathname === "/api/admin/products" && request.method === "GET") {
+  const data = await env.BUNGA_ICE_DB.prepare(`
+    SELECT
+      p.id,
+      p.name,
+      p.description,
+      p.base_price,
+      p.is_active,
+      p.is_available,
+      p.sort_order,
+      p.category_id,
+      c.name AS category_name
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    ORDER BY p.sort_order, p.name
+  `).all();
+
+  return jsonResponse({ products: data.results || [] }, 200, corsHeaders);
+}
+  
+if (
+  url.pathname === "/api/admin/categories" &&
+  request.method === "GET"
+) {
+  const data = await env.BUNGA_ICE_DB.prepare(`
+    SELECT id, name, sort_order, is_active
+    FROM categories
+    WHERE is_active = 1
+    ORDER BY sort_order, name
+  `).all();
+
+  return jsonResponse({
+    categories: data.results || []
+  }, 200, corsHeaders);
+}
+
+  if (url.pathname === "/api/admin/categories" && request.method === "POST") {
+    const body = await request.json();
+    const name = String(body.name || "").trim().slice(0, 60);
+
+    if (!name) {
+      return jsonResponse({ success: false, error: "Nama kategori wajib diisi" }, 400, corsHeaders);
+    }
+
+    const duplicate = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id FROM categories
+      WHERE lower(name) = lower(?)
+      LIMIT 1
+    `).bind(name).first();
+
+    if (duplicate) {
+      return jsonResponse({ success: false, error: "Kategori dengan nama tersebut sudah ada" }, 409, corsHeaders);
+    }
+
+    const id = crypto.randomUUID();
+
+    await env.BUNGA_ICE_DB.prepare(`
+      INSERT INTO categories (id, name, sort_order, is_active)
+      VALUES (?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM categories), 0), 1)
+    `).bind(id, name).run();
+
+    return jsonResponse({ success: true, category: { id, name } }, 201, corsHeaders);
+  }
+    // GET daftar foto produk
+  if (url.pathname === "/api/admin/images" && request.method === "GET") {
+    const productId = url.searchParams.get("product_id");
+
+    if (!productId) {
+      return jsonResponse({
+        success: false,
+        error: "product_id wajib diisi"
+      }, 400, corsHeaders);
+    }
+
+    const data = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id, product_id, object_key, alt_text, sort_order
+      FROM product_images
+      WHERE product_id = ? AND is_active = 1
+      ORDER BY sort_order
+    `).bind(productId).all();
+
+    return jsonResponse({
+      images: data.results || []
+    }, 200, corsHeaders);
+  }
+
+  // DELETE foto produk
+  const imageMatch = url.pathname.match(/^\/api\/admin\/images\/([^/]+)$/);
+
+  if (imageMatch && request.method === "DELETE") {
+    const imageId = imageMatch[1];
+
+    const image = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id, object_key
+      FROM product_images
+      WHERE id = ?
+    `).bind(imageId).first();
+
+    if (!image) {
+      return jsonResponse({
+        success: false,
+        error: "Foto tidak ditemukan"
+      }, 404, corsHeaders);
+    }
+
+    if (!env.BUNGA_ICE_ASSETS) {
+      return jsonResponse({
+        success: false,
+        error: "R2 belum terpasang"
+      }, 503, corsHeaders);
+    }
+
+    await env.BUNGA_ICE_DB.prepare(`
+      DELETE FROM product_images WHERE id = ?
+    `).bind(imageId).run();
+
+    await env.BUNGA_ICE_ASSETS.delete(image.object_key);
+
+    return jsonResponse({
+      success: true
+    }, 200, corsHeaders);
+  }
+  
+
   if (url.pathname === "/api/admin/variants" && request.method === "GET") {
     const productId = url.searchParams.get("product_id");
     if (!productId) return jsonResponse({ success: false, error: "product_id wajib diisi" }, 400, corsHeaders);
@@ -164,11 +429,139 @@ async function handleAdminApi(request, env, corsHeaders, url) {
     return jsonResponse({ success: true }, 200, corsHeaders);
   }
   if (url.pathname === "/api/admin/orders" && request.method === "GET") {
-    const status = url.searchParams.get("status");
-    const query = status ? `SELECT * FROM orders WHERE status = ? ORDER BY created_at DESC LIMIT 100` : `SELECT * FROM orders ORDER BY created_at DESC LIMIT 100`;
-    const result = status ? await env.BUNGA_ICE_DB.prepare(query).bind(status).all() : await env.BUNGA_ICE_DB.prepare(query).all();
-    return jsonResponse({ orders: result.results || [] }, 200, corsHeaders);
+  const date = url.searchParams.get("date");
+  const status = url.searchParams.get("status");
+
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return jsonResponse({
+      success: false,
+      error: "Format tanggal tidak valid"
+    }, 400, corsHeaders);
   }
+
+  let query = "SELECT * FROM orders WHERE 1=1";
+  const params = [];
+
+  if (date) {
+    query += " AND date(created_at, '+7 hours') = ?";
+    params.push(date);
+  }
+
+  if (status) {
+    query += " AND status = ?";
+    params.push(status);
+  }
+
+  query += " ORDER BY created_at DESC LIMIT 100";
+
+  const result = await env.BUNGA_ICE_DB
+    .prepare(query)
+    .bind(...params)
+    .all();
+
+  return jsonResponse({
+    orders: result.results || []
+  }, 200, corsHeaders);
+}
+  const orderDetailMatch = url.pathname.match(
+  /^\/api\/admin\/orders\/(?!summary$)([^/]+)$/
+);
+
+if (orderDetailMatch && request.method === "GET") {
+  const orderId = orderDetailMatch[1];
+
+  const order = await env.BUNGA_ICE_DB
+    .prepare("SELECT * FROM orders WHERE id = ?")
+    .bind(orderId)
+    .first();
+
+  if (!order) {
+    return jsonResponse({
+      success: false,
+      error: "Order tidak ditemukan"
+    }, 404, corsHeaders);
+  }
+
+  const items = await env.BUNGA_ICE_DB
+    .prepare(`
+      SELECT id, order_id, product_id, product_name_snapshot,
+             unit_price_snapshot, quantity, variants_json, subtotal
+      FROM order_items
+      WHERE order_id = ?
+      ORDER BY rowid
+    `)
+    .bind(orderId)
+    .all();
+
+  return jsonResponse({
+    order,
+    items: items.results || []
+  }, 200, corsHeaders);
+}
+  
+if (
+  url.pathname === "/api/admin/orders/summary" &&
+  request.method === "GET"
+) {
+  const from = url.searchParams.get("from");
+  const to = url.searchParams.get("to");
+
+  if (
+    !from ||
+    !to ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(from) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(to) ||
+    from > to
+  ) {
+    return jsonResponse({
+      success: false,
+      error: "Rentang tanggal tidak valid"
+    }, 400, corsHeaders);
+  }
+
+  const totals = await env.BUNGA_ICE_DB.prepare(`
+    SELECT
+      COUNT(*) AS order_count,
+      COALESCE(
+        SUM(
+          CASE
+            WHEN status IN ('diterima', 'selesai') THEN total
+            ELSE 0
+          END
+        ), 0
+      ) AS total,
+      SUM(CASE WHEN status = 'selesai' THEN 1 ELSE 0 END)
+        AS completed_count,
+      SUM(CASE WHEN status = 'dibatalkan' THEN 1 ELSE 0 END)
+        AS cancelled_count
+    FROM orders
+    WHERE date(created_at, '+7 hours') BETWEEN ? AND ?
+  `).bind(from, to).first();
+
+  const days = await env.BUNGA_ICE_DB.prepare(`
+    SELECT
+      date(created_at, '+7 hours') AS order_date,
+      COUNT(*) AS order_count,
+      COALESCE(
+        SUM(
+          CASE
+            WHEN status IN ('diterima', 'selesai') THEN total
+            ELSE 0
+          END
+        ), 0
+      ) AS total
+    FROM orders
+    WHERE date(created_at, '+7 hours') BETWEEN ? AND ?
+    GROUP BY date(created_at, '+7 hours')
+    ORDER BY order_date
+  `).bind(from, to).all();
+
+  return jsonResponse({
+    totals,
+    days: days.results || []
+  }, 200, corsHeaders);
+}
+
   const orderStatusMatch = url.pathname.match(/^\/api\/admin\/orders\/([^/]+)\/status$/);
   if (orderStatusMatch && request.method === "PUT") {
     const body = await request.json();
@@ -212,6 +605,286 @@ async function handleAdminApi(request, env, corsHeaders, url) {
 function jsonResponse(data, status, corsHeaders) {
   return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" } });
 }
+
+async function handleQrisSetup(request, env) {
+  if (!env.QRISLY_API_KEY) {
+    return new Response("QRISLY_API_KEY belum disetel", {
+      status: 503
+    });
+  }
+
+  if (request.method === "GET") {
+    return new Response(`<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup QRIS Bunga Ice</title>
+</head>
+<body style="font-family:system-ui;padding:24px;max-width:500px;margin:auto">
+<h2>Upload QRIS Bunga Ice</h2>
+<form method="POST" enctype="multipart/form-data">
+<label>File QRIS asli (PNG/JPG)</label>
+<p><input type="file" name="qris_image" accept="image/png,image/jpeg" required></p>
+<button type="submit">Upload ke QRISLY Sandbox</button>
+</form>
+</body>
+</html>`, {
+      headers: { "Content-Type": "text/html; charset=utf-8" }
+    });
+  }
+
+  try {
+    const form = await request.formData();
+    const file = form.get("qris_image");
+
+    if (!(file instanceof File)) {
+      return new Response("File QRIS wajib dipilih", { status: 400 });
+    }
+
+    if (
+      !["image/png", "image/jpeg"].includes(file.type) ||
+      file.size > 5 * 1024 * 1024
+    ) {
+      return new Response("File harus PNG/JPG maksimal 5 MB", {
+        status: 400
+      });
+    }
+
+    const uploadForm = new FormData();
+    uploadForm.append("name", "Bunga Ice and Snack");
+    uploadForm.append("qris_image", file, file.name);
+
+    const response = await fetch(
+      "https://api-sandbox.collaborator.komerce.id/user/api/v1/qrisly/upload-qris",
+      {
+        method: "POST",
+        headers: {
+          "X-API-Key": env.QRISLY_API_KEY
+        },
+        body: uploadForm
+      }
+    );
+
+    const rawResponse = await response.text();
+
+let result = {};
+try {
+  result = JSON.parse(rawResponse);
+} catch {
+  result = {};
+}
+
+if (
+  !response.ok ||
+  result.meta?.status !== "success" ||
+  !result.data?.qris_id
+) {
+  console.log("QRISLY upload gagal:", response.status, rawResponse);
+
+  return new Response(
+    `QRISLY menolak upload.\nHTTP Status: ${response.status}\nRespons: ${rawResponse.slice(0, 500)}`,
+    {
+      status: 502,
+      headers: { "Content-Type": "text/plain; charset=utf-8" }
+    }
+  );
+}
+    const qrisId = String(result.data.qris_id);
+
+    
+
+    return new Response(
+     `QRIS berhasil diunggah ke Sandbox QRISLY.\n\nqris_id: ${qrisId}\n\nSimpan ID ini untuk konfigurasi Preview.`,
+      {
+        headers: { "Content-Type": "text/plain; charset=utf-8" }
+      }
+    );
+  } catch (error) {
+    console.log("QRIS setup error:", error.message);
+    return new Response("Terjadi kesalahan saat upload QRIS.", {
+      status: 500
+    });
+  }
+}
+
+async function handleCreatePayment(body, env, corsHeaders) {
+  try {
+    if (!env.BUNGA_ICE_DB) {
+      throw new Error("D1 belum terpasang");
+    }
+
+    if (!env.QRISLY_API_KEY || !env.QRISLY_QRIS_ID) {
+      throw new Error("Konfigurasi QRISLY belum lengkap");
+    }
+
+    const orderCode = String(body.orderCode || "").trim();
+
+    if (!/^BIS-\d{6}-[A-Z0-9]{4}$/.test(orderCode)) {
+      throw new Error("Kode order tidak valid");
+    }
+
+    const order = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id, order_code, total, status,
+             qris_history_id, qris_string,
+             payment_status, payment_expires_at,
+             payment_amount
+      FROM orders
+      WHERE order_code = ?
+    `).bind(orderCode).first();
+
+    if (!order) {
+      return jsonResponse(
+        { success: false, error: "Order tidak ditemukan" },
+        404,
+        corsHeaders
+      );
+    }
+
+    if (order.status === "dibatalkan") {
+      throw new Error("Order sudah dibatalkan");
+    }
+
+    if (order.payment_status === "paid") {
+      throw new Error("Pembayaran order ini sudah lunas");
+    }
+
+    // Gunakan QR yang sama jika sudah pernah dibuat.
+    if (
+      order.payment_status === "unpaid" &&
+      order.qris_history_id &&
+      order.qris_string
+    ) {
+      return jsonResponse({
+        success: true,
+        reused: true,
+        data: {
+          history_id: order.qris_history_id,
+          qris_string: order.qris_string,
+          amount: order.payment_amount,
+          expiry_time: order.payment_expires_at
+        }
+      }, 200, corsHeaders);
+    }
+
+    if (order.payment_status === "creating") {
+      return jsonResponse({
+        success: false,
+        error: "QRIS sedang dibuat. Coba lagi sebentar."
+      }, 409, corsHeaders);
+    }
+
+    // Kunci sementara agar permintaan bersamaan tidak
+    // membuat beberapa transaksi QRIS untuk satu order.
+    const lock = await env.BUNGA_ICE_DB.prepare(`
+      UPDATE orders
+      SET payment_status = 'creating'
+      WHERE id = ?
+        AND payment_status NOT IN ('paid', 'creating')
+        AND (
+          qris_history_id IS NULL
+          OR payment_status IN ('expired', 'cancelled')
+        )
+    `).bind(order.id).run();
+
+    if (!lock.meta?.changes) {
+      return jsonResponse({
+        success: false,
+        error: "Pembayaran sedang diproses. Coba lagi sebentar."
+      }, 409, corsHeaders);
+    }
+
+    const response = await fetch(
+      "https://api-sandbox.collaborator.komerce.id/user/api/v1/qrisly/generate-qris",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": env.QRISLY_API_KEY
+        },
+        body: JSON.stringify({
+          qris_id: Number(env.QRISLY_QRIS_ID),
+          amount: Number(order.total),
+          output_type: "string",
+          unique_amount: true
+        })
+      }
+    );
+
+    const raw = await response.text();
+    let result = {};
+
+    try {
+      result = JSON.parse(raw);
+    } catch {
+      result = {};
+    }
+
+    const data = result.data || {};
+
+    if (
+      !response.ok ||
+      result.meta?.status !== "success" ||
+      !data.history_id ||
+      !data.qris_string ||
+      !data.final_amount
+    ) {
+      console.log("QRISLY generate gagal:", response.status, raw);
+
+      throw new Error("QRISLY gagal membuat QR pembayaran");
+    }
+
+    await env.BUNGA_ICE_DB.prepare(`
+      UPDATE orders
+      SET qris_history_id = ?,
+          qris_string = ?,
+          payment_status = 'unpaid',
+          payment_expires_at = ?,
+          payment_amount = ?,
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).bind(
+      String(data.history_id),
+      data.qris_string,
+      data.expiry_time || null,
+      Number(data.final_amount),
+      order.id
+    ).run();
+
+    return jsonResponse({
+      success: true,
+      reused: false,
+      data: {
+        history_id: String(data.history_id),
+        qris_string: data.qris_string,
+        amount: Number(data.final_amount),
+        expiry_time: data.expiry_time || null
+      }
+    }, 200, corsHeaders);
+
+  } catch (err) {
+    console.log("ERROR CREATE PAYMENT:", err.message);
+
+    if (env.BUNGA_ICE_DB && body.orderCode) {
+      await env.BUNGA_ICE_DB.prepare(`
+        UPDATE orders
+        SET payment_status =
+          CASE
+            WHEN qris_history_id IS NULL THEN 'not_created'
+            ELSE 'expired'
+          END
+        WHERE order_code = ?
+          AND payment_status = 'creating'
+      `).bind(String(body.orderCode)).run().catch(() => {});
+    }
+
+    return jsonResponse({
+      success: false,
+      error: err.message
+    }, 400, corsHeaders);
+  }
+}
+
 
 async function handleNewOrder(order, env, corsHeaders) {
   try {
@@ -390,30 +1063,87 @@ async function forwardTelegramMessage(env, toChatId, fromChatId, messageId) {
   });
 }
 
+
 async function handleAdminDashboard(request, env) {
   const auth = request.headers.get("Authorization");
-  const valid = auth && checkAuth(auth, env.ADMIN_PASSWORD);
+const valid = auth && checkAuth(auth, env.ADMIN_PASSWORD);
 
-  if (!valid) {
-    return new Response("Auth required", {
+if (!valid) {
+    return new Response("Unauthorized", {
       status: 401,
-      headers: { "WWW-Authenticate": 'Basic realm="Bunga Ice Admin"' },
+      headers: {
+        "WWW-Authenticate": 'Basic realm="Bunga Ice Admin"',
+      },
     });
   }
 
-  const list = await env.BUNGA_ICE_ORDERS.list({ prefix: "order:" });
-  const orders = [];
-  for (const key of list.keys) {
-    const raw = await env.BUNGA_ICE_ORDERS.get(key.name);
-    if (raw) orders.push(JSON.parse(raw));
+  if (!env.BUNGA_ICE_DB) {
+    return new Response("Database belum dikonfigurasi.", {
+      status: 503,
+    });
   }
 
-  orders.sort((a, b) => new Date(b.order.createdAt) - new Date(a.order.createdAt));
+  try {
+    const result = await env.BUNGA_ICE_DB.prepare(`
+      SELECT
+        o.id,
+        o.order_code,
+        o.customer_name,
+        o.customer_phone,
+        o.pickup_day,
+        o.pickup_time,
+        o.note,
+        o.status,
+        o.total,
+        o.created_at,
+        oi.product_name_snapshot,
+        oi.quantity
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      ORDER BY o.created_at DESC
+      LIMIT 500
+    `).all();
 
-  return new Response(renderDashboardHtml(orders), {
-    headers: { "Content-Type": "text/html; charset=UTF-8" },
-  });
+    const grouped = new Map();
+
+    for (const row of result.results || []) {
+      if (!grouped.has(row.id)) {
+        grouped.set(row.id, {
+          orderCode: row.order_code,
+          namaPemesan: row.customer_name || "-",
+          noHp: row.customer_phone || "",
+          ambil: row.pickup_day || "",
+          jamAmbil: row.pickup_time || "",
+          catatan: row.note || "",
+          status: row.status || "menunggu_bukti",
+          total: Number(row.total || 0),
+          createdAt: row.created_at,
+          items: [],
+        });
+      }
+
+      if (row.product_name_snapshot) {
+        grouped.get(row.id).items.push({
+          namaProduk: row.product_name_snapshot,
+          qty: Number(row.quantity || 0),
+        });
+      }
+    }
+
+    const orders = Array.from(grouped.values());
+
+    return new Response(renderDashboardHtml(orders), {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+      },
+    });
+  } catch (error) {
+    return new Response("Gagal memuat dashboard: " + error.message, {
+      status: 500,
+    });
+  }
 }
+
 
 function checkAuth(authHeader, password) {
   const encoded = authHeader.replace("Basic ", "");
@@ -422,21 +1152,44 @@ function checkAuth(authHeader, password) {
   return pass === password;
 }
 
+
 function renderDashboardHtml(orders) {
-  const rows = orders.map(({ order, status }) => {
-    const items = order.items.map((i) => `${i.qty}x ${i.namaProduk}`).join(", ");
-    const waktu = new Date(order.createdAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" });
+  const escapeHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    })[char]);
+
+  const rows = orders.map((order) => {
+    const items = (order.items || [])
+      .map((i) => `${Number(i.qty || 0)}x ${escapeHtml(i.namaProduk)}`)
+      .join(", ");
+
+    const waktu = order.createdAt
+      ? new Date(order.createdAt).toLocaleString("id-ID", {
+          timeZone: "Asia/Jakarta",
+        })
+      : "-";
+
+    const ambil = [
+      order.ambil,
+      order.jamAmbil,
+    ].filter(Boolean).map(escapeHtml).join(" - ") || "-";
+
     return `<tr>
-      <td>${order.orderCode}</td>
-      <td>${order.namaPemesan || "-"}</td>
-      <td>${items}</td>
-      <td>Rp${Number(order.total).toLocaleString("id-ID")}</td>
-      <td>${status}</td>
-      <td>${waktu}</td>
+      <td>${escapeHtml(order.orderCode)}</td>
+      <td>${escapeHtml(order.namaPemesan || "-")}</td>
+      <td>${escapeHtml(order.noHp || "-")}</td>
+      <td>${items || "-"}</td>
+      <td>${ambil}</td>
+      <td>Rp${Number(order.total || 0).toLocaleString("id-ID")}</td>
+      <td>${escapeHtml(order.status || "-")}</td>
+      <td>${escapeHtml(waktu)}</td>
     </tr>`;
   }).join("");
-  
-  
 
   return `<!DOCTYPE html>
 <html>
@@ -448,9 +1201,9 @@ function renderDashboardHtml(orders) {
   body { font-family: system-ui, sans-serif; background:#111; color:#eee; padding:1rem; margin:0; }
   h1 { font-size:1.3rem; }
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  table { width:100%; min-width:600px; border-collapse: collapse; font-size:0.8rem; }
+  table { width:100%; min-width:850px; border-collapse: collapse; font-size:0.8rem; }
   th, td { border:1px solid #333; padding:6px 8px; text-align:left; white-space: nowrap; }
-  td:nth-child(3) { white-space: normal; min-width:150px; }
+  td:nth-child(4) { white-space: normal; min-width:150px; }
   th { background:#222; position: sticky; top:0; }
   tr:nth-child(even) { background:#1a1a1a; }
 </style>
@@ -461,7 +1214,16 @@ function renderDashboardHtml(orders) {
 <div class="table-wrap">
 <table>
 <thead>
-<tr><th>Kode</th><th>Nama</th><th>Produk</th><th>Total</th><th>Status</th><th>Waktu</th></tr>
+<tr>
+  <th>Kode</th>
+  <th>Nama</th>
+  <th>No. HP</th>
+  <th>Produk</th>
+  <th>Jadwal Ambil</th>
+  <th>Total</th>
+  <th>Status</th>
+  <th>Waktu</th>
+</tr>
 </thead>
 <tbody>${rows}</tbody>
 </table>
@@ -469,6 +1231,7 @@ function renderDashboardHtml(orders) {
 </body>
 </html>`;
 }
+
 function formatStruk(order) {
   const itemsText = order.items
     .map((item) => {
