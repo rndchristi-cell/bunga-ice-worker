@@ -318,11 +318,40 @@ if (url.pathname === "/api/admin/products" && request.method === "GET") {
     return jsonResponse({ success: true }, 200, corsHeaders);
   }
   if (url.pathname === "/api/admin/orders" && request.method === "GET") {
-    const status = url.searchParams.get("status");
-    const query = status ? `SELECT * FROM orders WHERE status = ? ORDER BY created_at DESC LIMIT 100` : `SELECT * FROM orders ORDER BY created_at DESC LIMIT 100`;
-    const result = status ? await env.BUNGA_ICE_DB.prepare(query).bind(status).all() : await env.BUNGA_ICE_DB.prepare(query).all();
-    return jsonResponse({ orders: result.results || [] }, 200, corsHeaders);
+  const date = url.searchParams.get("date");
+  const status = url.searchParams.get("status");
+
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return jsonResponse({
+      success: false,
+      error: "Format tanggal tidak valid"
+    }, 400, corsHeaders);
   }
+
+  let query = "SELECT * FROM orders WHERE 1=1";
+  const params = [];
+
+  if (date) {
+    query += " AND date(created_at, '+7 hours') = ?";
+    params.push(date);
+  }
+
+  if (status) {
+    query += " AND status = ?";
+    params.push(status);
+  }
+
+  query += " ORDER BY created_at DESC LIMIT 100";
+
+  const result = await env.BUNGA_ICE_DB
+    .prepare(query)
+    .bind(...params)
+    .all();
+
+  return jsonResponse({
+    orders: result.results || []
+  }, 200, corsHeaders);
+}
   const orderStatusMatch = url.pathname.match(/^\/api\/admin\/orders\/([^/]+)\/status$/);
   if (orderStatusMatch && request.method === "PUT") {
     const body = await request.json();
