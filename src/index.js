@@ -233,6 +233,66 @@ if (url.pathname === "/api/admin/products" && request.method === "GET") {
 
     return jsonResponse({ success: true, category: { id, name } }, 201, corsHeaders);
   }
+    // GET daftar foto produk
+  if (url.pathname === "/api/admin/images" && request.method === "GET") {
+    const productId = url.searchParams.get("product_id");
+
+    if (!productId) {
+      return jsonResponse({
+        success: false,
+        error: "product_id wajib diisi"
+      }, 400, corsHeaders);
+    }
+
+    const data = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id, product_id, object_key, alt_text, sort_order
+      FROM product_images
+      WHERE product_id = ? AND is_active = 1
+      ORDER BY sort_order
+    `).bind(productId).all();
+
+    return jsonResponse({
+      images: data.results || []
+    }, 200, corsHeaders);
+  }
+
+  // DELETE foto produk
+  const imageMatch = url.pathname.match(/^\/api\/admin\/images\/([^/]+)$/);
+
+  if (imageMatch && request.method === "DELETE") {
+    const imageId = imageMatch[1];
+
+    const image = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id, object_key
+      FROM product_images
+      WHERE id = ?
+    `).bind(imageId).first();
+
+    if (!image) {
+      return jsonResponse({
+        success: false,
+        error: "Foto tidak ditemukan"
+      }, 404, corsHeaders);
+    }
+
+    if (!env.BUNGA_ICE_ASSETS) {
+      return jsonResponse({
+        success: false,
+        error: "R2 belum terpasang"
+      }, 503, corsHeaders);
+    }
+
+    await env.BUNGA_ICE_DB.prepare(`
+      DELETE FROM product_images WHERE id = ?
+    `).bind(imageId).run();
+
+    await env.BUNGA_ICE_ASSETS.delete(image.object_key);
+
+    return jsonResponse({
+      success: true
+    }, 200, corsHeaders);
+  }
+  
 
   if (url.pathname === "/api/admin/variants" && request.method === "GET") {
     const productId = url.searchParams.get("product_id");
