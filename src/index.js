@@ -140,6 +140,45 @@ async function handleAdminApi(request, env, corsHeaders, url) {
     await env.BUNGA_ICE_DB.prepare(`UPDATE products SET name = ?, description = ?, base_price = ?, is_active = ?, is_available = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?`).bind(String(body.name).trim(), String(body.description || "").trim(), Math.max(0, Math.round(Number(body.base_price))), body.is_active === false ? 0 : 1, body.is_available === false ? 0 : 1, Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0, String(body.id)).run();
     return jsonResponse({ success: true }, 200, corsHeaders);
   }
+  
+  if (url.pathname === "/api/admin/categories" && request.method === "GET") {
+    const data = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id, name, sort_order, is_active
+      FROM categories
+      ORDER BY sort_order, name
+    `).all();
+
+    return jsonResponse({ categories: data.results || [] }, 200, corsHeaders);
+  }
+
+  if (url.pathname === "/api/admin/categories" && request.method === "POST") {
+    const body = await request.json();
+    const name = String(body.name || "").trim().slice(0, 60);
+
+    if (!name) {
+      return jsonResponse({ success: false, error: "Nama kategori wajib diisi" }, 400, corsHeaders);
+    }
+
+    const duplicate = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id FROM categories
+      WHERE lower(name) = lower(?)
+      LIMIT 1
+    `).bind(name).first();
+
+    if (duplicate) {
+      return jsonResponse({ success: false, error: "Kategori dengan nama tersebut sudah ada" }, 409, corsHeaders);
+    }
+
+    const id = crypto.randomUUID();
+
+    await env.BUNGA_ICE_DB.prepare(`
+      INSERT INTO categories (id, name, sort_order, is_active)
+      VALUES (?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM categories), 0), 1)
+    `).bind(id, name).run();
+
+    return jsonResponse({ success: true, category: { id, name } }, 201, corsHeaders);
+  }
+
   if (url.pathname === "/api/admin/variants" && request.method === "GET") {
     const productId = url.searchParams.get("product_id");
     if (!productId) return jsonResponse({ success: false, error: "product_id wajib diisi" }, 400, corsHeaders);
