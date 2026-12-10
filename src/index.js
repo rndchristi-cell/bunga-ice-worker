@@ -130,10 +130,7 @@ function adminAuthorized(request, env) {
 async function handleAdminApi(request, env, corsHeaders, url) {
   if (!adminAuthorized(request, env)) return jsonResponse({ success: false, error: "Auth required" }, 401, { ...corsHeaders, "WWW-Authenticate": 'Basic realm="Bunga Ice Admin"' });
   if (!env.BUNGA_ICE_DB) return jsonResponse({ success: false, error: "D1 belum terpasang" }, 503, corsHeaders);
-  if (url.pathname === "/api/admin/products" && request.method === "GET") {
-    const data = await env.BUNGA_ICE_DB.prepare(`SELECT id, name, description, base_price, is_active, is_available, sort_order FROM products ORDER BY sort_order, name`).all();
-    return jsonResponse({ products: data.results || [] }, 200, corsHeaders);
-  }
+  
   
   if (url.pathname === "/api/admin/products" && request.method === "PUT") {
   const body = await request.json();
