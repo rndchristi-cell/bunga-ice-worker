@@ -13,6 +13,21 @@ export default {
 }
 
 const url = new URL(request.url);
+    if (
+  url.pathname === "/qris-setup" &&
+  ["GET", "POST"].includes(request.method)
+) {
+  if (!adminAuthorized(request, env)) {
+    return new Response("Unauthorized", {
+      status: 401,
+      headers: {
+        "WWW-Authenticate": 'Basic realm="Bunga Ice QRIS Setup"',
+      },
+    });
+  }
+
+  return handleQrisSetup(request, env);
+}
 if (request.method === "GET" && url.pathname === "/admin") {
   return handleAdminDashboard(request, env);
 }
@@ -587,6 +602,95 @@ if (
 function jsonResponse(data, status, corsHeaders) {
   return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" } });
 }
+
+async function handleQrisSetup(request, env) {
+  if (!env.QRISLY_API_KEY) {
+    return new Response("QRISLY_API_KEY belum disetel", {
+      status: 503
+    });
+  }
+
+  if (request.method === "GET") {
+    return new Response(`<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup QRIS Bunga Ice</title>
+</head>
+<body style="font-family:system-ui;padding:24px;max-width:500px;margin:auto">
+<h2>Upload QRIS Bunga Ice</h2>
+<form method="POST" enctype="multipart/form-data">
+<label>File QRIS asli (PNG/JPG)</label>
+<p><input type="file" name="qris_image" accept="image/png,image/jpeg" required></p>
+<button type="submit">Upload ke QRISLY Sandbox</button>
+</form>
+</body>
+</html>`, {
+      headers: { "Content-Type": "text/html; charset=utf-8" }
+    });
+  }
+
+  try {
+    const form = await request.formData();
+    const file = form.get("qris_image");
+
+    if (!(file instanceof File)) {
+      return new Response("File QRIS wajib dipilih", { status: 400 });
+    }
+
+    if (
+      !["image/png", "image/jpeg"].includes(file.type) ||
+      file.size > 5 * 1024 * 1024
+    ) {
+      return new Response("File harus PNG/JPG maksimal 5 MB", {
+        status: 400
+      });
+    }
+
+    const uploadForm = new FormData();
+    uploadForm.append("name", "Bunga Ice and Snack");
+    uploadForm.append("qris_image", file, file.name);
+
+    const response = await fetch(
+      "https://api-sandbox.collaborator.komerce.id/user/api/v1/qrisly/upload-qris",
+      {
+        method: "POST",
+        headers: {
+          "X-API-Key": env.QRISLY_API_KEY
+        },
+        body: uploadForm
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || result.success !== true || !result.data?.qris_id) {
+      console.log("QRISLY upload gagal:", response.status);
+      return new Response(
+        "Upload gagal. Periksa format file, API Key, atau respons QRISLY.",
+        { status: 502 }
+      );
+    }
+
+    const qrisId = String(result.data.qris_id);
+
+    
+
+    return new Response(
+     `QRIS berhasil diunggah ke Sandbox QRISLY.\n\nqris_id: ${qrisId}\n\nSimpan ID ini untuk konfigurasi Preview.`,
+      {
+        headers: { "Content-Type": "text/plain; charset=utf-8" }
+      }
+    );
+  } catch (error) {
+    console.log("QRIS setup error:", error.message);
+    return new Response("Terjadi kesalahan saat upload QRIS.", {
+      status: 500
+    });
+  }
+}
+
 
 async function handleNewOrder(order, env, corsHeaders) {
   try {
