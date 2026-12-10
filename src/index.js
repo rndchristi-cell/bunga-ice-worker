@@ -203,6 +203,23 @@ if (url.pathname === "/api/admin/products" && request.method === "GET") {
 
   return jsonResponse({ products: data.results || [] }, 200, corsHeaders);
 }
+  
+if (
+  url.pathname === "/api/admin/categories" &&
+  request.method === "GET"
+) {
+  const data = await env.BUNGA_ICE_DB.prepare(`
+    SELECT id, name, sort_order, is_active
+    FROM categories
+    WHERE is_active = 1
+    ORDER BY sort_order, name
+  `).all();
+
+  return jsonResponse({
+    categories: data.results || []
+  }, 200, corsHeaders);
+}
+
   if (url.pathname === "/api/admin/categories" && request.method === "POST") {
     const body = await request.json();
     const name = String(body.name || "").trim().slice(0, 60);
