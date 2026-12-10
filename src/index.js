@@ -54,6 +54,9 @@ if (request.method !== "POST") {
     } catch (err) {
       return new Response("Invalid JSON", { status: 400, headers: corsHeaders });
     }
+    if (url.pathname === "/api/payment/create" && request.method === "POST") {
+  return handleCreatePayment(body, env, corsHeaders);
+}
 
     if (body.message) {
       await handleTelegramUpdate(body, env);
@@ -702,6 +705,183 @@ if (
     return new Response("Terjadi kesalahan saat upload QRIS.", {
       status: 500
     });
+  }
+}
+
+async function handleCreatePayment(body, env, corsHeaders) {
+  try {
+    if (!env.BUNGA_ICE_DB) {
+      throw new Error("D1 belum terpasang");
+    }
+
+    if (!env.QRISLY_API_KEY || !env.QRISLY_QRIS_ID) {
+      throw new Error("Konfigurasi QRISLY belum lengkap");
+    }
+
+    const orderCode = String(body.orderCode || "").trim();
+
+    if (!/^BIS-\d{6}-[A-Z0-9]{4}$/.test(orderCode)) {
+      throw new Error("Kode order tidak valid");
+    }
+
+    const order = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id, order_code, total, status,
+             qris_history_id, qris_string,
+             payment_status, payment_expires_at,
+             payment_amount
+      FROM orders
+      WHERE order_code = ?
+    `).bind(orderCode).first();
+
+    if (!order) {
+      return jsonResponse(
+        { success: false, error: "Order tidak ditemukan" },
+        404,
+        corsHeaders
+      );
+    }
+
+    if (order.status === "dibatalkan") {
+      throw new Error("Order sudah dibatalkan");
+    }
+
+    if (order.payment_status === "paid") {
+      throw new Error("Pembayaran order ini sudah lunas");
+    }
+
+    // Gunakan QR yang sama jika sudah pernah dibuat.
+    if (
+      order.payment_status === "unpaid" &&
+      order.qris_history_id &&
+      order.qris_string
+    ) {
+      return jsonResponse({
+        success: true,
+        reused: true,
+        data: {
+          history_id: order.qris_history_id,
+          qris_string: order.qris_string,
+          amount: order.payment_amount,
+          expiry_time: order.payment_expires_at
+        }
+      }, 200, corsHeaders);
+    }
+
+    if (order.payment_status === "creating") {
+      return jsonResponse({
+        success: false,
+        error: "QRIS sedang dibuat. Coba lagi sebentar."
+      }, 409, corsHeaders);
+    }
+
+    // Kunci sementara agar permintaan bersamaan tidak
+    // membuat beberapa transaksi QRIS untuk satu order.
+    const lock = await env.BUNGA_ICE_DB.prepare(`
+      UPDATE orders
+      SET payment_status = 'creating'
+      WHERE id = ?
+        AND payment_status NOT IN ('paid', 'creating')
+        AND (
+          qris_history_id IS NULL
+          OR payment_status IN ('expired', 'cancelled')
+        )
+    `).bind(order.id).run();
+
+    if (!lock.meta?.changes) {
+      return jsonResponse({
+        success: false,
+        error: "Pembayaran sedang diproses. Coba lagi sebentar."
+      }, 409, corsHeaders);
+    }
+
+    const response = await fetch(
+      "https://api-sandbox.collaborator.komerce.id/user/api/v1/qrisly/generate-qris",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": env.QRISLY_API_KEY
+        },
+        body: JSON.stringify({
+          qris_id: Number(env.QRISLY_QRIS_ID),
+          amount: Number(order.total),
+          output_type: "string",
+          unique_amount: true
+        })
+      }
+    );
+
+    const raw = await response.text();
+    let result = {};
+
+    try {
+      result = JSON.parse(raw);
+    } catch {
+      result = {};
+    }
+
+    const data = result.data || {};
+
+    if (
+      !response.ok ||
+      result.meta?.status !== "success" ||
+      !data.history_id ||
+      !data.qris_string ||
+      !data.final_amount
+    ) {
+      console.log("QRISLY generate gagal:", response.status, raw);
+
+      throw new Error("QRISLY gagal membuat QR pembayaran");
+    }
+
+    await env.BUNGA_ICE_DB.prepare(`
+      UPDATE orders
+      SET qris_history_id = ?,
+          qris_string = ?,
+          payment_status = 'unpaid',
+          payment_expires_at = ?,
+          payment_amount = ?,
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).bind(
+      String(data.history_id),
+      data.qris_string,
+      data.expiry_time || null,
+      Number(data.final_amount),
+      order.id
+    ).run();
+
+    return jsonResponse({
+      success: true,
+      reused: false,
+      data: {
+        history_id: String(data.history_id),
+        qris_string: data.qris_string,
+        amount: Number(data.final_amount),
+        expiry_time: data.expiry_time || null
+      }
+    }, 200, corsHeaders);
+
+  } catch (err) {
+    console.log("ERROR CREATE PAYMENT:", err.message);
+
+    if (env.BUNGA_ICE_DB && body.orderCode) {
+      await env.BUNGA_ICE_DB.prepare(`
+        UPDATE orders
+        SET payment_status =
+          CASE
+            WHEN qris_history_id IS NULL THEN 'not_created'
+            ELSE 'expired'
+          END
+        WHERE order_code = ?
+          AND payment_status = 'creating'
+      `).bind(String(body.orderCode)).run().catch(() => {});
+    }
+
+    return jsonResponse({
+      success: false,
+      error: err.message
+    }, 400, corsHeaders);
   }
 }
 
