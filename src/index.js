@@ -387,6 +387,70 @@ if (orderDetailMatch && request.method === "GET") {
     items: items.results || []
   }, 200, corsHeaders);
 }
+  
+if (
+  url.pathname === "/api/admin/orders/summary" &&
+  request.method === "GET"
+) {
+  const from = url.searchParams.get("from");
+  const to = url.searchParams.get("to");
+
+  if (
+    !from ||
+    !to ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(from) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(to) ||
+    from > to
+  ) {
+    return jsonResponse({
+      success: false,
+      error: "Rentang tanggal tidak valid"
+    }, 400, corsHeaders);
+  }
+
+  const totals = await env.BUNGA_ICE_DB.prepare(`
+    SELECT
+      COUNT(*) AS order_count,
+      COALESCE(
+        SUM(
+          CASE
+            WHEN status IN ('diterima', 'selesai') THEN total
+            ELSE 0
+          END
+        ), 0
+      ) AS total,
+      SUM(CASE WHEN status = 'selesai' THEN 1 ELSE 0 END)
+        AS completed_count,
+      SUM(CASE WHEN status = 'dibatalkan' THEN 1 ELSE 0 END)
+        AS cancelled_count
+    FROM orders
+    WHERE date(created_at, '+7 hours') BETWEEN ? AND ?
+  `).bind(from, to).first();
+
+  const days = await env.BUNGA_ICE_DB.prepare(`
+    SELECT
+      date(created_at, '+7 hours') AS order_date,
+      COUNT(*) AS order_count,
+      COALESCE(
+        SUM(
+          CASE
+            WHEN status IN ('diterima', 'selesai') THEN total
+            ELSE 0
+          END
+        ), 0
+      ) AS total
+    FROM orders
+    WHERE date(created_at, '+7 hours') BETWEEN ? AND ?
+    GROUP BY date(created_at, '+7 hours')
+    ORDER BY order_date
+  `).bind(from, to).all();
+
+  return jsonResponse({
+    totals,
+    days: days.results || []
+  }, 200, corsHeaders);
+}
+
   const orderStatusMatch = url.pathname.match(/^\/api\/admin\/orders\/([^/]+)\/status$/);
   if (orderStatusMatch && request.method === "PUT") {
     const body = await request.json();
