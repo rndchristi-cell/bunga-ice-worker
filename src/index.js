@@ -134,23 +134,78 @@ async function handleAdminApi(request, env, corsHeaders, url) {
     const data = await env.BUNGA_ICE_DB.prepare(`SELECT id, name, description, base_price, is_active, is_available, sort_order FROM products ORDER BY sort_order, name`).all();
     return jsonResponse({ products: data.results || [] }, 200, corsHeaders);
   }
-  if (url.pathname === "/api/admin/products" && request.method === "PUT") {
-    const body = await request.json();
-    if (!body.id || !body.name || !Number.isFinite(Number(body.base_price))) return jsonResponse({ success: false, error: "id, name, dan base_price wajib diisi" }, 400, corsHeaders);
-    await env.BUNGA_ICE_DB.prepare(`UPDATE products SET name = ?, description = ?, base_price = ?, is_active = ?, is_available = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?`).bind(String(body.name).trim(), String(body.description || "").trim(), Math.max(0, Math.round(Number(body.base_price))), body.is_active === false ? 0 : 1, body.is_available === false ? 0 : 1, Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0, String(body.id)).run();
-    return jsonResponse({ success: true }, 200, corsHeaders);
-  }
   
-  if (url.pathname === "/api/admin/categories" && request.method === "GET") {
-    const data = await env.BUNGA_ICE_DB.prepare(`
-      SELECT id, name, sort_order, is_active
-      FROM categories
-      ORDER BY sort_order, name
-    `).all();
+  if (url.pathname === "/api/admin/products" && request.method === "PUT") {
+  const body = await request.json();
 
-    return jsonResponse({ categories: data.results || [] }, 200, corsHeaders);
+  if (!body.id || !body.name || !Number.isFinite(Number(body.base_price))) {
+    return jsonResponse({
+      success: false,
+      error: "id, name, dan base_price wajib diisi"
+    }, 400, corsHeaders);
   }
 
+  const categoryId = body.category_id
+    ? String(body.category_id)
+    : null;
+
+  if (categoryId) {
+    const category = await env.BUNGA_ICE_DB.prepare(`
+      SELECT id FROM categories WHERE id = ?
+    `).bind(categoryId).first();
+
+    if (!category) {
+      return jsonResponse({
+        success: false,
+        error: "Kategori tidak ditemukan"
+      }, 400, corsHeaders);
+    }
+  }
+
+  await env.BUNGA_ICE_DB.prepare(`
+    UPDATE products
+    SET
+      name = ?,
+      description = ?,
+      base_price = ?,
+      is_active = ?,
+      is_available = ?,
+      sort_order = ?,
+      category_id = ?,
+      updated_at = datetime('now')
+    WHERE id = ?
+  `).bind(
+    String(body.name).trim(),
+    String(body.description || "").trim(),
+    Math.max(0, Math.round(Number(body.base_price))),
+    body.is_active === false ? 0 : 1,
+    body.is_available === false ? 0 : 1,
+    Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0,
+    categoryId,
+    String(body.id)
+  ).run();
+
+  return jsonResponse({ success: true }, 200, corsHeaders);
+}
+if (url.pathname === "/api/admin/products" && request.method === "GET") {
+  const data = await env.BUNGA_ICE_DB.prepare(`
+    SELECT
+      p.id,
+      p.name,
+      p.description,
+      p.base_price,
+      p.is_active,
+      p.is_available,
+      p.sort_order,
+      p.category_id,
+      c.name AS category_name
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    ORDER BY p.sort_order, p.name
+  `).all();
+
+  return jsonResponse({ products: data.results || [] }, 200, corsHeaders);
+}
   if (url.pathname === "/api/admin/categories" && request.method === "POST") {
     const body = await request.json();
     const name = String(body.name || "").trim().slice(0, 60);
