@@ -672,7 +672,11 @@ try {
   result = {};
 }
 
-if (!response.ok || result.success !== true || !result.data?.qris_id) {
+if (
+  !response.ok ||
+  result.meta?.status !== "success" ||
+  !result.data?.qris_id
+) {
   console.log("QRISLY upload gagal:", response.status, rawResponse);
 
   return new Response(
