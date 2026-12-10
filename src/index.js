@@ -663,16 +663,26 @@ async function handleQrisSetup(request, env) {
       }
     );
 
-    const result = await response.json();
+    const rawResponse = await response.text();
 
-    if (!response.ok || result.success !== true || !result.data?.qris_id) {
-      console.log("QRISLY upload gagal:", response.status);
-      return new Response(
-        "Upload gagal. Periksa format file, API Key, atau respons QRISLY.",
-        { status: 502 }
-      );
+let result = {};
+try {
+  result = JSON.parse(rawResponse);
+} catch {
+  result = {};
+}
+
+if (!response.ok || result.success !== true || !result.data?.qris_id) {
+  console.log("QRISLY upload gagal:", response.status, rawResponse);
+
+  return new Response(
+    `QRISLY menolak upload.\nHTTP Status: ${response.status}\nRespons: ${rawResponse.slice(0, 500)}`,
+    {
+      status: 502,
+      headers: { "Content-Type": "text/plain; charset=utf-8" }
     }
-
+  );
+}
     const qrisId = String(result.data.qris_id);
 
     
