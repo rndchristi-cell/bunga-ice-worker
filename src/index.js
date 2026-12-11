@@ -714,8 +714,17 @@ async function handleCreatePayment(body, env, corsHeaders) {
       throw new Error("D1 belum terpasang");
     }
 
-    if (!env.QRISLY_API_KEY || !env.QRISLY_QRIS_ID) {
-      throw new Error("Konfigurasi QRISLY belum lengkap");
+    const missingQrislyConfig = [];
+    if (!String(env.QRISLY_API_KEY || "").trim()) {
+      missingQrislyConfig.push("QRISLY_API_KEY");
+    }
+    if (!String(env.QRISLY_QRIS_ID || "").trim()) {
+      missingQrislyConfig.push("QRISLY_QRIS_ID");
+    }
+    if (missingQrislyConfig.length) {
+      throw new Error(
+        `Konfigurasi QRISLY belum lengkap. Variable yang belum terbaca: ${missingQrislyConfig.join(", ")}`
+      );
     }
 
     const orderCode = String(body.orderCode || "").trim();
@@ -831,7 +840,34 @@ async function handleCreatePayment(body, env, corsHeaders) {
     ) {
       console.log("QRISLY generate gagal:", response.status, raw);
 
-      throw new Error("QRISLY gagal membuat QR pembayaran");
+      const upstreamMessage = String(
+        result.message ||
+        result.error ||
+        result.meta?.message ||
+        data.message ||
+        ""
+      ).trim();
+
+      let detail;
+      if (response.status === 401 || response.status === 403) {
+        detail = "API key QRISLY ditolak. Pastikan QRISLY_API_KEY adalah key Sandbox yang aktif.";
+      } else if (response.status === 404) {
+        detail = `QRIS ID ${String(env.QRISLY_QRIS_ID)} tidak ditemukan di QRISLY Sandbox.`;
+      } else if (response.status === 422) {
+        detail = "Data QRIS ditolak QRISLY. Periksa QRIS ID dan nominal pembayaran.";
+      } else if (response.status === 429) {
+        detail = "Batas request QRISLY tercapai. Coba lagi beberapa saat lagi.";
+      } else if (response.status >= 500) {
+        detail = `QRISLY Sandbox sedang bermasalah (HTTP ${response.status}).`;
+      } else {
+        detail = `QRISLY menolak pembuatan QR (HTTP ${response.status}).`;
+      }
+
+      if (upstreamMessage && !/api[-_ ]?key|token|secret/i.test(upstreamMessage)) {
+        detail += ` Detail: ${upstreamMessage.slice(0, 240)}`;
+      }
+
+      throw new Error(detail);
     }
 
     await env.BUNGA_ICE_DB.prepare(`
