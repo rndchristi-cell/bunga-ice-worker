@@ -38,9 +38,39 @@ if (url.pathname.startsWith("/media/") && request.method === "GET") {
   return handleMedia(request, env);
 }
 
+
+if (url.pathname === "/api/admin/login" && request.method === "POST") {
+  if (!env.BUNGA_ICE_DB) {
+    return jsonResponse({ success: false, error: "Database belum terpasang" }, 503, corsHeaders);
+  }
+
+  if (!adminAuthorized(request, env)) {
+    return jsonResponse({ success: false, error: "Username atau password salah" }, 401, corsHeaders);
+  }
+
+  const session = await createAdminSession(env);
+
+  return jsonResponse({
+    success: true,
+    token: session.token,
+    expiresAt: session.expiresAt
+  }, 200, corsHeaders);
+}
+
+if (url.pathname === "/api/admin/logout" && request.method === "POST") {
+  if (!await validateAdminSession(request, env)) {
+    return jsonResponse({ success: false, error: "Sesi tidak valid" }, 401, corsHeaders);
+  }
+
+  await revokeAdminSession(request, env);
+
+  return jsonResponse({ success: true }, 200, corsHeaders);
+}
+
 if (url.pathname.startsWith("/api/admin/")) {
   return handleAdminApi(request, env, corsHeaders, url);
 }
+
 
 if (request.method !== "POST") {
   return new Response("Method not allowed", { status: 405, headers: corsHeaders });
@@ -194,7 +224,9 @@ function adminAuthorized(request, env) {
 }
 
 async function handleAdminApi(request, env, corsHeaders, url) {
-  if (!adminAuthorized(request, env)) return jsonResponse({ success: false, error: "Auth required" }, 401, { ...corsHeaders, "WWW-Authenticate": 'Basic realm="Bunga Ice Admin"' });
+  if (!await validateAdminSession(request, env)) {
+  return jsonResponse({ success: false, error: "Sesi admin tidak valid atau sudah berakhir" }, 401, corsHeaders);
+}
   if (!env.BUNGA_ICE_DB) return jsonResponse({ success: false, error: "D1 belum terpasang" }, 503, corsHeaders);
   
   
