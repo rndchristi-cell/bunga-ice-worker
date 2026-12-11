@@ -968,13 +968,8 @@ async function handleNewOrder(order, env, corsHeaders) {
     const itemStatements = normalized.map((item) => env.BUNGA_ICE_DB.prepare(`INSERT INTO order_items (id, order_id, product_id, product_name_snapshot, unit_price_snapshot, quantity, variants_json, subtotal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(crypto.randomUUID(), orderId, item.productId, item.productName, item.unitPrice, item.quantity, JSON.stringify(item.variants), item.subtotal));
     await env.BUNGA_ICE_DB.batch([orderInsert, ...itemStatements]);
 
-    if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_ADMIN_CHAT_ID) {
-      const itemsText = normalized.map((item) => `• ${item.quantity}x ${item.productName} - Rp${item.subtotal.toLocaleString("id-ID")}`).join("\n");
-      const message = `🛍️ Order Baru!\n\nKode: ${order.orderCode}\n\n${itemsText}\n\nTotal: Rp${serverTotal.toLocaleString("id-ID")}\nAmbil: ${order.ambil === "hari_ini" ? "Hari ini" : "Besok"}, jam ${order.jamAmbil}${order.namaPemesan ? `\nNama: ${order.namaPemesan}` : ""}${order.noHp ? `\nHP: ${order.noHp}` : ""}${order.catatan ? `\nCatatan: ${order.catatan}` : ""}\n\nMenunggu bukti pembayaran dari customer.`;
-      await sendTelegramMessage(env, env.TELEGRAM_ADMIN_CHAT_ID, message);
-    }
-
-    return jsonResponse({ success: true, orderCode: order.orderCode, total: serverTotal, notification: Boolean(env.TELEGRAM_BOT_TOKEN) }, 200, corsHeaders);
+    
+    return jsonResponse({ success: true, orderCode: order.orderCode, total: serverTotal }, 200, corsHeaders);
   } catch (err) {
     console.log("ERROR DI HANDLENEWORDER:", err.message);
     return jsonResponse({ success: false, error: err.message }, 400, corsHeaders);
