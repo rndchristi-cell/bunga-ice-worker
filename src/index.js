@@ -133,6 +133,61 @@ async function handleMedia(request, env) {
   return new Response(object.body, { headers });
 }
 
+async function hashAdminToken(token) {
+  const data = new TextEncoder().encode(token);
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hash))
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function createAdminSession(env) {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = Array.from(bytes)
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  const tokenHash = await hashAdminToken(token);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  await env.BUNGA_ICE_DB.prepare(`
+    INSERT INTO admin_sessions (token_hash, expires_at)
+    VALUES (?, ?)
+  `).bind(tokenHash, expiresAt).run();
+
+  return { token, expiresAt };
+}
+
+async function validateAdminSession(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return false;
+
+  const token = auth.slice(7);
+  if (!token) return false;
+
+  const tokenHash = await hashAdminToken(token);
+  const session = await env.BUNGA_ICE_DB.prepare(`
+    SELECT token_hash FROM admin_sessions
+    WHERE token_hash = ? AND expires_at > ?
+  `).bind(tokenHash, new Date().toISOString()).first();
+
+  return Boolean(session);
+}
+
+async function revokeAdminSession(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return;
+
+  const token = auth.slice(7);
+  if (!token) return;
+
+  const tokenHash = await hashAdminToken(token);
+  await env.BUNGA_ICE_DB.prepare(`
+    DELETE FROM admin_sessions WHERE token_hash = ?
+  `).bind(tokenHash).run();
+}
+
+
 function adminAuthorized(request, env) {
   const auth = request.headers.get("Authorization");
   return Boolean(auth && env.ADMIN_PASSWORD && checkAuth(auth, env.ADMIN_PASSWORD));
