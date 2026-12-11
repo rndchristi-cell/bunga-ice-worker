@@ -22,6 +22,7 @@
     }
   ],
   "vars": {
-    "TELEGRAM_ADMIN_CHAT_ID": "8827698186"
+    "TELEGRAM_ADMIN_CHAT_ID": "8827698186",
+    "QRISLY_QRIS_ID": "1612"
   }
 }
