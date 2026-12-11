@@ -1,5 +1,3 @@
-const ORDER_CODE_REGEX = /BIS-\d{6}-[A-Z0-9]{4}/;
-
 export default {
   async fetch(request, env) {
     const corsHeaders = {
@@ -1144,36 +1142,4 @@ function renderDashboardHtml(orders) {
 </html>`;
 }
 
-function formatStruk(order) {
-  const itemsText = order.items
-    .map((item) => {
-      const varian = item.varianTerpilih.map((v) => v.nama_varian).join(", ");
-      const namaLengkap = varian ? `${item.namaProduk} (${varian})` : item.namaProduk;
-      const subtotal = item.hargaSatuan * item.qty;
-      const namaPotong = namaLengkap.length > 20 ? namaLengkap.slice(0, 20) : namaLengkap;
-      const hargaText = `Rp${subtotal.toLocaleString("id-ID")}`;
-      const spasi = " ".repeat(Math.max(1, 24 - namaPotong.length - hargaText.length));
-      return `${item.qty}x ${namaPotong}${spasi}${hargaText}`;
-    })
-    .join("\n");
 
-  const ambilText = order.ambil === "hari_ini" ? "Hari ini" : "Besok";
-  const waktu = new Date(order.createdAt).toLocaleString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" });
-  return (
-    "```\n" +
-    "     BUNGA ICE AND SNACK\n" +
-    "  \"where every flavor tells a story\"\n" +
-    "────────────────────────\n" +
-    `Kode : ${order.orderCode}\n` +
-    `Tgl  : ${waktu}\n` +
-    "────────────────────────\n" +
-    `${itemsText}\n` +
-    "────────────────────────\n" +
-    `TOTAL${" ".repeat(19 - String(Number(order.total).toLocaleString("id-ID")).length)}Rp${Number(order.total).toLocaleString("id-ID")}\n` +
-    "────────────────────────\n\n" +
-    `Ambil: ${ambilText}, jam ${order.jamAmbil}\n\n` +
-    "Tunjukin struk ini \n" +
-    "saat ambil pesanan ya 🙏\n" +
-    "```"
-  );
-}
