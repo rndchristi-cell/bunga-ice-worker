@@ -783,6 +783,11 @@ async function handleCreatePayment(body, env, corsHeaders) {
       }, 409, corsHeaders);
     }
 
+    const paymentAmount = Number(order.total);
+    if (!Number.isFinite(paymentAmount) || !Number.isInteger(paymentAmount) || paymentAmount <= 0) {
+      throw new Error(`Nominal pembayaran tidak valid untuk order ${orderCode}: ${String(order.total)}`);
+    }
+
     // Kunci sementara agar permintaan bersamaan tidak
     // membuat beberapa transaksi QRIS untuk satu order.
     const lock = await env.BUNGA_ICE_DB.prepare(`
@@ -803,6 +808,12 @@ async function handleCreatePayment(body, env, corsHeaders) {
       }, 409, corsHeaders);
     }
 
+    console.log("QRISLY generate request:", JSON.stringify({
+      order_code: orderCode,
+      amount: paymentAmount,
+      qris_id: Number(env.QRISLY_QRIS_ID)
+    }));
+
     const response = await fetch(
       "https://api-sandbox.collaborator.komerce.id/user/api/v1/qrisly/generate-qris",
       {
@@ -813,7 +824,7 @@ async function handleCreatePayment(body, env, corsHeaders) {
         },
         body: JSON.stringify({
           qris_id: Number(env.QRISLY_QRIS_ID),
-          amount: Number(order.total),
+          amount: paymentAmount,
           output_type: "string",
           unique_amount: true
         })
