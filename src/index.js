@@ -58,11 +58,6 @@ if (request.method !== "POST") {
   return handleCreatePayment(body, env, corsHeaders);
 }
 
-    if (body.message) {
-      await handleTelegramUpdate(body, env);
-      return new Response("OK", { headers: corsHeaders });
-    }
-
     if (body.orderCode) {
       return handleNewOrder(body, env, corsHeaders);
     }
