@@ -104,7 +104,7 @@ async function handleCatalog(env, corsHeaders) {
            c.name AS kategori
     FROM products p
     LEFT JOIN categories c ON c.id = p.category_id
-    WHERE p.is_active = 1 AND p.is_available = 1
+    WHERE p.is_active = 1
     ORDER BY p.sort_order, p.name
   `).all();
   const groups = await env.BUNGA_ICE_DB.prepare(`
